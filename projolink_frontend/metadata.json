@@ -1,0 +1,6 @@
+{
+  "name": "ProjoLink",
+  "description": "Supervision console for IT technicians monitoring classroom projection gateways.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

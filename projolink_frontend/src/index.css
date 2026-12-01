@@ -1,0 +1,115 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Bricolage Grotesque', system-ui, sans-serif;
+    --font-sans: 'Manrope', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html {
+    font-family: var(--font-sans);
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono, code, pre {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Signature ProjoLink hatched red pattern for downtime / loss */
+.bg-hatched-red {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(200, 16, 46, 0.88),
+    rgba(200, 16, 46, 0.88) 4px,
+    rgba(200, 16, 46, 0.16) 4px,
+    rgba(200, 16, 46, 0.16) 8px
+  );
+}
+
+.bg-hatched-red-soft {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(200, 16, 46, 0.12),
+    rgba(200, 16, 46, 0.12) 4px,
+    transparent 4px,
+    transparent 8px
+  );
+}
+
+.bg-hatched-steel {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(138, 141, 147, 0.16),
+    rgba(138, 141, 147, 0.16) 4px,
+    transparent 4px,
+    transparent 8px
+  );
+}
+
+@keyframes gentle-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(6px); }
+  60% { transform: translateX(-4px); }
+  80% { transform: translateX(4px); }
+}
+
+.animate-gentle-shake {
+  animation: gentle-shake 0.38s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes led-slow-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.94); }
+}
+
+.animate-led-slow {
+  animation: led-slow-pulse 3s ease-in-out infinite;
+}
+
+@keyframes led-fault-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+
+.animate-led-fault {
+  animation: led-fault-blink 1.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-led-slow,
+  .animate-led-fault,
+  .animate-gentle-shake {
+    animation: none;
+  }
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(138, 141, 147, 0.3);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(138, 141, 147, 0.5);
+}
