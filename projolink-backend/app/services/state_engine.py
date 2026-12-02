@@ -7,7 +7,7 @@ import logging
 import time
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import utcnow
@@ -115,6 +115,20 @@ async def _open_fault(db: AsyncSession, room: Room, component: str, now: datetim
         )
     ).unique().scalar_one_or_none()
     if incident is None:
+        # The gateway reports when IT first saw the fault ("since"). If someone marked the room fixed
+        # and the same fault came back, the new incident starts when the previous one was closed,
+        # not at the old "since" (otherwise every re-opened incident got the same start time and a
+        # huge "detected after").
+        last_resolved = (
+            await db.execute(
+                select(func.max(Incident.resolved_at)).where(
+                    Incident.room_id == room.id, Incident.fault_type == fault_type
+                )
+            )
+        ).scalar_one_or_none()
+        if last_resolved is not None and started_at < last_resolved:
+            started_at = last_resolved
+        started_at = min(started_at, now)
         incident = Incident(room_id=room.id, fault_type=fault_type, started_at=started_at,
                             detected_at=now, resolution="open", timeline=[])
         detect_sec = int((now - started_at).total_seconds())

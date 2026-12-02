@@ -149,7 +149,8 @@ def incident_out(inc: Incident) -> IncidentOut:
         detected_at=inc.detected_at,
         detected_after_sec=max(0, int((inc.detected_at - inc.started_at).total_seconds())),
         resolved_at=inc.resolved_at,
-        recovered_after_min=_minutes_since(inc.started_at, inc.resolved_at) if inc.resolved_at else 0,
+        # time from detection to recovery (Duration = detected after + recovered after)
+        recovered_after_min=_minutes_since(inc.detected_at, inc.resolved_at) if inc.resolved_at else 0,
         duration_min=_minutes_since(inc.started_at, end) or 0,
         resolved_by=resolved_by,
         timeline=[TimelineItem(at=t.at, label=t.label, kind=t.kind) for t in (_loaded(inc, "timeline") or [])],
