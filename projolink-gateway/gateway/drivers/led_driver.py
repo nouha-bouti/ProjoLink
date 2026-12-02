@@ -70,22 +70,26 @@ def _gpio_available() -> bool:
         return False
 
 
+def _gpio_led(pin: int):
+    from gpiozero import LED  # imported here so the mock works without gpiozero
+
+    return LED(pin, active_high=True, initial_value=False)
+
+
+# Factory: one way to build an LED per backend. A new board (e.g. an I2C LED expander) =
+# one more entry here; LedDriver and the managers above it do not change.
+LED_FACTORIES = {"gpio": _gpio_led, "mock": _MockLed}
+
+
 class LedDriver:
     """Drives the 8 LEDs. `backend`: "auto", "gpio" or "mock"."""
 
     def __init__(self, backend: str = "auto"):
         use_gpio = backend == "gpio" or (backend == "auto" and _gpio_available())
         self.backend = "gpio" if use_gpio else "mock"
-        self._leds: dict[tuple[str, str], object] = {}
         self._state: dict[tuple[str, str], LedState] = {key: LedState() for key in PIN_MAP}
-        if use_gpio:
-            from gpiozero import LED  # imported here so the mock works without gpiozero
-
-            for key, pin in PIN_MAP.items():
-                self._leds[key] = LED(pin, active_high=True, initial_value=False)
-        else:
-            for key, pin in PIN_MAP.items():
-                self._leds[key] = _MockLed(pin)
+        make_led = LED_FACTORIES[self.backend]
+        self._leds: dict[tuple[str, str], object] = {key: make_led(pin) for key, pin in PIN_MAP.items()}
         log.info("LED driver ready (%s backend, %d LEDs)", self.backend, len(PIN_MAP))
 
     # ---- primitive operations ------------------------------------------------
