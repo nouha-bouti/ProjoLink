@@ -13,7 +13,7 @@ Gateway -> backend (room ids lower-case in topics, e.g. projolink/s12/status):
   {p}/provision/{mac}/check/result  {"run_id":7,"results":{"uplink":{"status":"pass","detail":"16 ms"}, ...}}
 
 Backend -> gateway:
-  {p}/{room}/cmd                    {"id":123,"action":"retest_projector","issued_at":"<iso>"}
+  {p}/{room}/cmd                    {"id":123,"action":"retest_projector","issued_at":"<iso>","override":false}
   {p}/provision/{mac}/assign        {"room_id":"S18"}
   {p}/provision/{mac}/check         {"run_id":7,"checks":["uplink","port8883","projnet","pjlink"]}
   {p}/config                        {"heartbeat_timeout_sec":90,"internet_test_period_sec":60}  (retained)

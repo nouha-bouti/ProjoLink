@@ -72,7 +72,9 @@ async def dispatch(db: AsyncSession, user: User, room_ids: list[str], action: st
 
     for target in cmd.targets:
         ok = await bridge.publish(topics.room_cmd(target.room_id),
-                                  {"id": cmd.id, "action": action, "issued_at": now.isoformat()})
+                                  {"id": cmd.id, "action": action, "issued_at": now.isoformat(),
+                                   # the gateway refuses restart/reboot during a session unless this is true
+                                   "override": use_override})
         if not ok:
             target.status = "failed"
             target.detail = "Broker offline: command not delivered"
