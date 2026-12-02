@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowUpRight, Lock, ArrowRight, CheckCircle2 } from 'lucide-react';
 import { BuildingId, IncidentRecord, Language, Room } from '../types';
 import { localDate } from '../api/adapters';
-import { TRANSLATIONS } from '../data/mockData';
+import { TRANSLATIONS } from '../i18n/translations';
 import { LedStrip } from './LedStrip';
 
 interface OverviewViewProps {
