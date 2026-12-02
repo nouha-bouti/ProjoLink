@@ -1,5 +1,5 @@
 """
-Load the frontend's mock data (src/data/mockData.ts) into the database.
+Load the demo data of the original design (40 rooms, staff accounts, alerts, incidents) into the database.
 
     python -m scripts.seed           # insert (fails if data already exists)
     python -m scripts.seed --reset   # wipe all ProjoLink tables first
