@@ -3,6 +3,7 @@ import { Download } from 'lucide-react';
 import { BuildingId } from '../types';
 import * as API from '../api/projolink';
 import { ApiStats, ApiStatsPoint } from '../api/adapters';
+import { ApiError } from '../api/client';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const shortDate = (iso: string) => {
@@ -73,21 +74,36 @@ export const StatisticsView: React.FC<StatisticsViewProps> = ({ roomCount }) => 
   const [hoveredDay, setHoveredDay] = useState<string | null>(null);
   const [stats, setStats] = useState<ApiStats | null>(null);
   const [previous, setPrevious] = useState<ApiStats | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Real statistics from the backend: current period + previous period for the trends.
   useEffect(() => {
     let cancelled = false;
+    setLoading(true);
+    setLoadError(null);
     Promise.all([API.getStats(range, scope, 0), API.getStats(range, scope, 1)])
       .then(([cur, prev]) => {
         if (cancelled) return;
         setStats(cur);
         setPrevious(prev);
       })
-      .catch(() => undefined);
+      .catch((e) => {
+        // Before: errors were hidden and the old numbers stayed, as if the filter did nothing.
+        if (!cancelled) {
+          setLoadError(e instanceof ApiError ? e.message : 'Cannot reach the ProjoLink server.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
     return () => {
       cancelled = true;
     };
   }, [range, scope]);
+
+  const periodLabel = range === '7d' ? 'last 7 days' : range === '30d' ? 'last 30 days' : 'this semester (16 weeks)';
+  const scopeLabel = scope === 'ALL' ? 'all rooms' : `building ${scope}`;
 
   const series = useMemo(() => toSevenBars(stats?.series ?? [], range), [stats, range]);
   const fmtPct = (v?: number) => (v == null ? '—' : `${v.toFixed(1)}%`);
@@ -114,8 +130,12 @@ export const StatisticsView: React.FC<StatisticsViewProps> = ({ roomCount }) => 
           <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#0b0b0c] dark:text-white">
             Statistics & Evaluation
           </h1>
-          <p className="text-xs sm:text-sm text-[#8a8d93] mt-0.5">
-            Objective 5 pilot impact · uptime vs hatched downtime across campus gateways
+          <p className={`text-xs sm:text-sm mt-0.5 ${loadError ? 'text-[#C8102E]' : 'text-[#8a8d93]'}`}>
+            {loadError
+              ? `Could not load ${periodLabel} for ${scopeLabel}: ${loadError}`
+              : loading
+              ? `Loading ${periodLabel} · ${scopeLabel}…`
+              : `Objective 5 pilot impact · ${periodLabel} · ${scopeLabel}${stats ? ` (${stats.rooms} rooms)` : ''}`}
           </p>
         </div>
 

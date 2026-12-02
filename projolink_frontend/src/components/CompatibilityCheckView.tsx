@@ -1,5 +1,9 @@
 import React, { useState } from 'react';
 import { Check, AlertTriangle, Printer, Play, RotateCcw } from 'lucide-react';
+import * as API from '../api/projolink';
+import { ApiError } from '../api/client';
+
+const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
 interface StepCheck {
   id: string;
@@ -7,6 +11,7 @@ interface StepCheck {
   desc: string;
   status: 'idle' | 'running' | 'pass' | 'fail';
   fixHint: string;
+  detail?: string; // answer from the gateway (last run)
 }
 
 const INITIAL_CHECKS: StepCheck[] = [
@@ -14,28 +19,28 @@ const INITIAL_CHECKS: StepCheck[] = [
     id: 'uplink',
     title: 'Campus uplink reachable',
     desc: 'Tests Ethernet wall jack DHCP lease, DNS, and gateway latency.',
-    status: 'pass',
+    status: 'idle',
     fixHint: 'Verify VLAN patch cable on the floor distribution switch.',
   },
   {
     id: 'port8883',
     title: 'Port 8883 open',
     desc: 'Verifies outbound MQTT over TLS to mqtt.campus-av.local:8883.',
-    status: 'fail',
+    status: 'idle',
     fixHint: 'Ask IT to open outbound TCP port 8883 from Classroom VLAN.',
   },
   {
     id: 'projnet',
     title: 'Projector joins our network',
     desc: 'Checks whether the ceiling projector reaches the gateway subnet.',
-    status: 'pass',
+    status: 'idle',
     fixHint: 'Assign static IP or enable Wi-Fi client mode in projector menu.',
   },
   {
     id: 'pjlink',
     title: 'PJLink supported',
     desc: 'Queries port 4352 for power & input telemetry compatibility.',
-    status: 'pass',
+    status: 'idle',
     fixHint: 'Enable PJLink Class 1 in projector network settings (no password or standard key).',
   },
 ];
@@ -45,46 +50,51 @@ export const CompatibilityCheckView: React.FC = () => {
   const [checks, setChecks] = useState<StepCheck[]>(INITIAL_CHECKS);
   const [printedNotice, setPrintedNotice] = useState(false);
 
-  const runSingleTest = (id: string, forcePass?: boolean) => {
-    setChecks((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, status: 'running' } : c))
-    );
-    setTimeout(() => {
+  const [runError, setRunError] = useState<string | null>(null);
+
+  /**
+   * Real test: the new ProjoLink box (found on the provisioning VLAN) runs the checks
+   * and answers over MQTT. Backend: POST /compatibility-runs, then GET until it finishes.
+   */
+  const runTests = async (ids: string[], simulateFail: string[] = []) => {
+    setRunError(null);
+    setChecks((prev) => prev.map((c) => (ids.includes(c.id) ? { ...c, status: 'running', detail: undefined } : c)));
+    const back = (status: StepCheck['status']) =>
+      setChecks((prev) => prev.map((c) => (ids.includes(c.id) && c.status === 'running' ? { ...c, status } : c)));
+    try {
+      const boxes = await API.discoveredGateways();
+      if (boxes.length === 0) {
+        throw new Error('No ProjoLink box found on the provisioning VLAN. Plug it in the room (or run the simulator) and retry.');
+      }
+      let run = await API.startCompatRun(targetRoom, boxes[0].mac, ids, simulateFail);
+      for (let i = 0; i < 20 && run.status === 'running'; i++) {
+        await sleep(1000);
+        run = await API.getCompatRun(run.id);
+      }
+      if (run.status === 'running') throw new Error('The box did not answer the tests within 20 s.');
       setChecks((prev) =>
         prev.map((c) => {
-          if (c.id !== id) return c;
-          const nextStatus =
-            forcePass !== undefined
-              ? forcePass
-                ? 'pass'
-                : 'fail'
-              : c.status === 'fail'
-              ? 'pass'
-              : c.id === 'port8883'
-              ? 'pass'
-              : 'pass';
-          return { ...c, status: nextStatus };
+          const r = run.results[c.id];
+          if (!ids.includes(c.id) || !r) return c;
+          return { ...c, status: r.status, detail: r.detail, fixHint: r.fixHint ?? c.fixHint };
         })
       );
-    }, 600);
+      back('idle'); // a check the box did not answer stays "not tested"
+    } catch (e) {
+      back('idle');
+      setRunError(e instanceof ApiError || e instanceof Error ? e.message : 'Cannot reach the ProjoLink server.');
+    }
   };
 
-  const runAllTests = () => {
-    checks.forEach((c, idx) => {
-      setTimeout(() => runSingleTest(c.id, true), idx * 220);
-    });
-  };
-
-  const simulatePortBlock = () => {
-    setChecks((prev) =>
-      prev.map((c) =>
-        c.id === 'port8883' ? { ...c, status: 'fail' } : { ...c, status: 'pass' }
-      )
-    );
-  };
+  const runSingleTest = (id: string) => runTests([id]);
+  const runAllTests = () => runTests(checks.map((c) => c.id));
+  // Demo: the simulator answers "TCP 8883 blocked by firewall" for this run.
+  const simulatePortBlock = () => runTests(checks.map((c) => c.id), ['port8883']);
 
   const failedCount = checks.filter((c) => c.status === 'fail').length;
   const runningCount = checks.filter((c) => c.status === 'running').length;
+  const testedCount = checks.filter((c) => c.status === 'pass' || c.status === 'fail').length;
+  const firstFail = checks.find((c) => c.status === 'fail');
 
   return (
     <div className="space-y-6">
@@ -165,6 +175,9 @@ export const CompatibilityCheckView: React.FC = () => {
                 <p className="mt-1.5 text-xs text-[#8a8d93] leading-relaxed">
                   {step.desc}
                 </p>
+                {step.detail && (
+                  <p className="mt-2 font-mono text-[11px] text-[#8a8d93] leading-snug">{step.detail}</p>
+                )}
 
                 {isFail && (
                   <p className="mt-3 text-xs font-semibold text-[#C8102E] leading-snug">
@@ -205,12 +218,20 @@ export const CompatibilityCheckView: React.FC = () => {
             {runningCount > 0
               ? 'Running compatibility checks...'
               : failedCount > 0
-              ? `Blocked by ${failedCount} item`
+              ? `Blocked by ${failedCount} item${failedCount > 1 ? 's' : ''}`
+              : testedCount < checks.length
+              ? 'Not tested yet'
               : 'Ready for pilot'}
           </h3>
           <p className="mt-1 text-xs sm:text-sm opacity-85">
-            {failedCount > 0
-              ? 'Share this report with campus network security to unblock port 8883 before mounting.'
+            {runError
+              ? runError
+              : failedCount > 0
+              ? firstFail?.id === 'port8883'
+                ? 'Share this report with campus network security to unblock port 8883 before mounting.'
+                : `Fix before mounting: ${firstFail?.fixHint}`
+              : testedCount < checks.length
+              ? 'Plug the new ProjoLink box in this room, then click "Run all 4 tests".'
               : 'All network, broker, and PJLink requirements passed. Safe to install ProjoLink gateway.'}
           </p>
         </div>

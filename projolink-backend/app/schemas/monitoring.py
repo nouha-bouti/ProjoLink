@@ -207,6 +207,8 @@ class CompatRunIn(Schema):
     gateway_mac: str | None = None
     room_id: str | None = None
     checks: list[Literal["uplink", "port8883", "projnet", "pjlink"]] = ["uplink", "port8883", "projnet", "pjlink"]
+    # Demo only ("Simulate blocked port" button): the simulator fails these checks. Real gateways ignore it.
+    simulate_fail: list[str] = []
 
 
 class CompatRunOut(Schema):

@@ -132,7 +132,8 @@ async def start_compat_run(body: CompatRunIn, me: User = Depends(require("manage
     db.add(run)
     audit(db, me, f"Started compatibility check for {body.target_label}", body.room_id or "—")
     await db.flush()
-    ok = await bridge.publish(topics.provision_check(mac), {"run_id": run.id, "checks": run.checks})
+    ok = await bridge.publish(topics.provision_check(mac), {"run_id": run.id, "checks": run.checks,
+                                                           "simulate_fail": body.simulate_fail})
     if not ok:
         run.status, run.finished_at = "fail", utcnow()
         run.results = {"broker": {"status": "fail", "detail": "Broker offline"}}

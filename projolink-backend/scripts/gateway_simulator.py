@@ -23,6 +23,13 @@ from scripts.seed import ROOMS
 
 P = settings.MQTT_TOPIC_PREFIX
 UNCLAIMED_MAC = "a4:cf:12:9b:08:4e"
+# Compatibility check answers: (pass detail, fail detail)
+CHECK_DETAILS = {
+    "uplink": ("DHCP lease 10.42.99.20 · DNS OK · 16 ms", "No DHCP lease on the wall jack"),
+    "port8883": ("TLS handshake with the MQTT broker OK on port 8883", "TCP 8883 blocked by firewall"),
+    "projnet": ("Projector 192.168.50.20 reachable from the gateway", "Projector not found on the gateway subnet"),
+    "pjlink": ("PJLink class 1 · power standby · input HDMI1", "No answer on PJLink port 4352"),
+}
 
 
 def now_iso() -> str:
@@ -140,10 +147,11 @@ async def run(args) -> None:
         async def handle_check(mac: str, payload: dict):
             await asyncio.sleep(2)
             results = {}
+            forced = set(payload.get("simulate_fail") or [])
             for c in payload.get("checks", []):
-                fail = c == "port8883" and args.compat_fail
+                fail = (c == "port8883" and args.compat_fail) or c in forced
                 results[c] = {"status": "fail" if fail else "pass",
-                              "detail": "TCP 8883 blocked by firewall" if fail else "OK"}
+                              "detail": CHECK_DETAILS[c][1 if fail else 0] if c in CHECK_DETAILS else ("Failed" if fail else "OK")}
             await client.publish(f"{P}/provision/{mac}/check/result",
                                  json.dumps({"run_id": payload.get("run_id"), "results": results}), qos=1)
             print(f"[check] {mac} run {payload.get('run_id')} -> {results}")

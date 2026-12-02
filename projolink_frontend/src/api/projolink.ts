@@ -61,8 +61,11 @@ export interface ApiCompatRun {
 export const discoveredGateways = () => api<ApiGateway[]>('/provisioning/gateways?status=discovered');
 export const claimGateway = (mac: string, roomId: string) =>
   api<ApiGateway>('/provisioning/claim', { method: 'POST', body: { mac, roomId } });
-export const startCompatRun = (targetLabel: string, gatewayMac: string, checks: string[]) =>
-  api<ApiCompatRun>('/compatibility-runs', { method: 'POST', body: { targetLabel, gatewayMac, checks } });
+export const startCompatRun = (targetLabel: string, gatewayMac: string, checks: string[], simulateFail: string[] = []) =>
+  api<ApiCompatRun>('/compatibility-runs', {
+    method: 'POST',
+    body: { targetLabel, gatewayMac, checks, simulateFail },
+  });
 export const getCompatRun = (id: number) => api<ApiCompatRun>(`/compatibility-runs/${id}`);
 export const teacherLink = (roomId: string) =>
   api<{ roomId: string; url: string; token: string }>(`/rooms/${roomId}/teacher-link`);
