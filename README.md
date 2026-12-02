@@ -173,6 +173,10 @@ All active test accounts use the password **`ProjoLink-2026!`**
 | `… --healthy` | every room starts healthy |
 | `… --chaos` | random faults and recoveries |
 | `… --compat-fail` | compatibility check fails on port 8883 |
+| `… --reset` | forget the rooms you fixed and go back to the S12 + B04 faults |
+
+The simulator remembers each room's state in `scripts/.simulator_state.json`, like real
+gateways would: a room you fixed stays fixed after a restart.
 
 **Backend `.env`**
 

@@ -5,6 +5,10 @@ Fake classroom gateways: publishes heartbeats/status for the 40 seed rooms and a
     python -m scripts.gateway_simulator --healthy       # start with every room healthy
     python -m scripts.gateway_simulator --chaos         # random faults and recoveries over time
     python -m scripts.gateway_simulator --heal-on-retest   # "Re-test" commands fix the fault
+    python -m scripts.gateway_simulator --reset         # forget saved fixes, back to the mock faults
+
+Like real gateways, the simulator remembers each room's state between restarts
+(scripts/.simulator_state.json): a room you fixed stays fixed.
 
 Talks to the same broker as the API (MQTT_HOST / MQTT_PORT from .env).
 """
@@ -15,6 +19,7 @@ import json
 import random
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 import aiomqtt
 
@@ -30,6 +35,24 @@ CHECK_DETAILS = {
     "projnet": ("Projector 192.168.50.20 reachable from the gateway", "Projector not found on the gateway subnet"),
     "pjlink": ("PJLink class 1 · power standby · input HDMI1", "No answer on PJLink port 4352"),
 }
+
+
+STATE_FILE = Path(__file__).with_name(".simulator_state.json")
+
+
+def load_state() -> dict:
+    try:
+        return json.loads(STATE_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(rooms: dict) -> None:
+    """Remember Internet/projector state so a fixed room stays fixed after a restart."""
+    try:
+        STATE_FILE.write_text(json.dumps({rid: {"inet": r.inet, "proj": r.proj} for rid, r in rooms.items()}, indent=1))
+    except OSError as e:
+        print(f"[state] could not save {STATE_FILE.name}: {e}")
 
 
 def now_iso() -> str:
@@ -81,6 +104,21 @@ async def publish_room(client: aiomqtt.Client, r: Room, full: bool) -> None:
 async def run(args) -> None:
     rooms = {rid: Room(rid, live and not args.healthy, None if args.healthy else fault, i)
              for i, (rid, _b, _f, live, fault, _pos) in enumerate(ROOMS)}
+    if args.reset or args.healthy:
+        STATE_FILE.unlink(missing_ok=True)
+    else:
+        saved = load_state()
+        for rid, st in saved.items():
+            r = rooms.get(rid)
+            if r is None:
+                continue  # rooms added by the install wizard come back through their retained "assign"
+            r.inet = "fault" if st.get("inet") == "fault" else "ok"
+            r.proj = "fault" if st.get("proj") == "fault" else "ok"
+            r.fault_since = now_iso() if "fault" in (r.inet, r.proj) else None
+        if saved:
+            broken = [rid for rid, r in rooms.items() if "fault" in (r.inet, r.proj)]
+            print(f"[state] restored from {STATE_FILE.name} · faults: {', '.join(broken) or 'none'} "
+                  f"(use --reset to go back to the mock faults)")
     loop = asyncio.get_running_loop()
     # The "new box" waiting on the provisioning VLAN. Once the install wizard claims it,
     # it becomes a classroom gateway and a fresh unclaimed box takes its place.
@@ -108,6 +146,7 @@ async def run(args) -> None:
                         comp = random.choice(["inet", "proj"])
                         setattr(r, comp, "fault" if getattr(r, comp) == "ok" else "ok")
                         r.fault_since = now_iso() if "fault" in (r.inet, r.proj) else None
+                        save_state(rooms)
                         print(f"[chaos] {r.id} {comp} -> {getattr(r, comp)}")
                     await publish_room(client, r, full=tick % 3 == 0)
                 if tick % 3 == 0:
@@ -138,6 +177,7 @@ async def run(args) -> None:
                 detail = "TLS session re-established"
             if "fault" not in (room.inet, room.proj):
                 room.fault_since = None
+            save_state(rooms)
             if cid:  # id 0 = fire-and-forget (diagnostics / re-test after "Mark resolved")
                 await client.publish(f"{room.topic}/cmd/ack", json.dumps({"id": cid, "ok": ok, "detail": detail}), qos=1)
             if action != "reboot_gateway":
@@ -190,6 +230,7 @@ def main() -> None:
     parser.add_argument("--chaos", action="store_true", help="random faults over time")
     parser.add_argument("--heal-on-retest", action="store_true", help="re-test commands fix the fault")
     parser.add_argument("--compat-fail", action="store_true", help="compatibility checks fail on port 8883")
+    parser.add_argument("--reset", action="store_true", help="forget saved room states (back to the mock faults)")
     if sys.platform == "win32":  # aiomqtt needs the selector event loop on Windows
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     try:

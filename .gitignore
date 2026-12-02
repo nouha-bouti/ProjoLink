@@ -1,0 +1,25 @@
+# ---- Secrets: never push these (Supabase password, SMTP...) ----
+.env
+.env.*
+!.env.example
+
+# ---- Python (backend) ----
+.simulator_state.json
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# ---- Node (frontend) ----
+node_modules/
+dist/
+build/
+coverage/
+*.log
+
+# ---- macOS / editors ----
+.DS_Store
+__MACOSX/
+.vscode/
+.idea/
