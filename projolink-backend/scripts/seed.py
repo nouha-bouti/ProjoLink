@@ -22,7 +22,7 @@ from app.models import (
     Alert, AuditLog, Building, Command, CommandTarget, Gateway, Incident, IncidentTimeline, Role, Room, RoomEvent,
     RoomState, RoomStateChange, SystemSettings, User, UserScopeBuilding, UserToken,
 )
-from app.services.diagnosis import diagnose
+from app.domain.diagnosis import diagnose
 
 SEED_PASSWORD = "ProjoLink-2026!"
 S = settings.DB_SCHEMA

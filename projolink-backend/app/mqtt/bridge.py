@@ -1,4 +1,10 @@
-"""Single long-lived MQTT connection: subscribes to all gateway topics and publishes commands."""
+"""
+Single long-lived MQTT connection: subscribes to all gateway topics and publishes commands.
+
+Adapter + Singleton: the rest of the backend only sees `bridge.publish(topic, dict)` and
+`bridge.connected`; aiomqtt details (reconnect, TLS, per-room queues) stay in this file.
+Inbound messages are handed to app/mqtt/inbound.py, which calls the services.
+"""
 
 import asyncio
 import json
@@ -10,11 +16,8 @@ import aiomqtt
 
 from app.core.config import settings
 from app.core.security import utcnow
-from app.db.session import SessionLocal
-from app.models import CommandTarget, CompatibilityRun
 from app.mqtt import topics
 from app.realtime.hub import hub
-from app.services import state_engine
 
 log = logging.getLogger("projolink.mqtt")
 
@@ -50,20 +53,12 @@ class MqttBridge:
         queue.put_nowait((kind, payload))
 
     async def _room_worker(self, room_id: str, queue: asyncio.Queue) -> None:
+        from app.mqtt import inbound  # imported late: services import this module to publish
+
         while True:
             kind, payload = await queue.get()
             try:
-                async with SessionLocal() as db:
-                    if kind == "availability":
-                        room = await state_engine.get_room_with_state(db, room_id)
-                        if room:
-                            alerts = await state_engine.apply_changes(db, room, {"gateway": "fault"}, source="mqtt")
-                            await db.commit()
-                            state_engine.remember_gateway(room_id, ok=False)
-                            await state_engine.notify_alerts(db, room, alerts)
-                            await state_engine.publish_room(room, alerts)
-                    else:
-                        await state_engine.handle_room_message(db, room_id, kind, payload)
+                await inbound.room_message(room_id, kind, payload)
             except Exception:  # noqa: BLE001
                 log.exception("Failed to process %s for %s", kind, room_id)
 
@@ -140,40 +135,12 @@ class MqttBridge:
             return
 
         # Rare messages (acks, provisioning) are handled inline.
+        from app.mqtt import inbound
+
         try:
-            async with SessionLocal() as db:
-                if parts[1] == "provision":
-                    if parts[2] == "announce" and isinstance(payload, dict):
-                        await state_engine.handle_announce(db, payload)
-                    elif len(parts) == 5 and parts[3] == "check" and parts[4] == "result" and isinstance(payload, dict):
-                        await self._on_check_result(db, payload)
-                elif kind == "cmd" and len(parts) == 4 and parts[3] == "ack" and isinstance(payload, dict):
-                    await self._on_ack(db, room_id, payload)
+            await inbound.other_message(parts, payload)
         except Exception:  # noqa: BLE001
             log.exception("Failed to handle MQTT message on %s", topic)
-
-    async def _on_ack(self, db, room_id: str, payload: dict) -> None:
-        target = await db.get(CommandTarget, (int(payload.get("id", 0)), room_id))
-        if target is None or target.status != "sent":
-            return
-        target.status = "confirmed" if payload.get("ok", True) else "failed"
-        target.detail = payload.get("detail")
-        target.acked_at = utcnow()
-        await db.commit()
-        await hub.broadcast("command.updated", {"commandId": target.command_id, "roomId": room_id,
-                                                 "status": target.status, "detail": target.detail})
-
-    async def _on_check_result(self, db, payload: dict) -> None:
-        run = await db.get(CompatibilityRun, int(payload.get("run_id", 0)))
-        if run is None or run.status != "running":
-            return
-        results = {**(run.results or {}), **(payload.get("results") or {})}
-        run.results = results
-        if all(c in results for c in run.checks):
-            run.status = "fail" if any(results[c].get("status") == "fail" for c in run.checks) else "pass"
-            run.finished_at = utcnow()
-        await db.commit()
-        await hub.broadcast("compatibility.updated", {"id": run.id, "status": run.status, "results": run.results})
 
     # ---- outbound --------------------------------------------------------
     async def publish(self, topic: str, payload: dict, *, qos: int = 1, retain: bool = False) -> bool:
