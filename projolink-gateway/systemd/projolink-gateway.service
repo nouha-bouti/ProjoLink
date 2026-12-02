@@ -1,0 +1,22 @@
+# /etc/systemd/system/projolink-gateway.service
+#   sudo cp systemd/projolink-gateway.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now projolink-gateway
+#   journalctl -u projolink-gateway -f
+[Unit]
+Description=ProjoLink classroom gateway (LEDs, monitoring, MQTT)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=projolink
+Group=gpio
+WorkingDirectory=/opt/projolink-gateway
+ExecStart=/opt/projolink-gateway/.venv/bin/python -m gateway
+Restart=always
+RestartSec=5
+# The process is restarted if it crashes; the box itself is rebooted by the app's own
+# watchdog only when no presentation is running.
+
+[Install]
+WantedBy=multi-user.target

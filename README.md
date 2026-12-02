@@ -7,10 +7,13 @@ incidents and alerts, and sends remote commands. The React console shows everyth
 ```
 ProjoLink/
 ├── projolink_frontend/    React 19 + Vite + Tailwind  → http://localhost:3000
-└── projolink-backend/     FastAPI + Supabase Postgres + MQTT → http://localhost:8000
+├── projolink-backend/     FastAPI + Supabase Postgres + MQTT → http://localhost:8000
+└── projolink-gateway/     Raspberry Pi 4 software: drivers (LEDs, PJLink, network) → managers → MQTT service
 ```
 
 With no real Raspberry Pi gateways yet, a **simulator** plays the 40 classroom boxes.
+The real box runs `projolink-gateway/` (see [its README](projolink-gateway/README.md)); on a
+laptop it also runs with `python -m gateway --mock --room S12` next to the simulator.
 
 ---
 

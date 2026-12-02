@@ -1,0 +1,3 @@
+# /etc/sudoers.d/projolink-gateway  (install with: sudo visudo -f /etc/sudoers.d/projolink-gateway)
+# Lets the gateway restart the screen receiver and reboot the box, nothing else.
+projolink ALL=(root) NOPASSWD: /usr/bin/systemctl restart projolink-cast, /usr/bin/systemctl reboot
