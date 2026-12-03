@@ -358,7 +358,7 @@ export const ManageRoomsAndWizard: React.FC<ManageRoomsAndWizardProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#0b0b0c]/6 dark:divide-[#232326] text-xs sm:text-sm">
-              {rooms.slice(0, 14).map((r) => (
+              {rooms.map((r) => (
                 <tr key={r.id} className="hover:bg-[#EFEFF0]/50 dark:hover:bg-[#0b0b0c]/40">
                   <td className="py-3 px-5 font-display text-base font-bold tabular-nums">
                     {r.id}

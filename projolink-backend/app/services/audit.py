@@ -2,6 +2,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import utcnow
 from app.models import AuditLog, User
+from app.repositories import AuditRepository
+from app.services.base import Service
 
 
 def audit(
@@ -17,7 +19,7 @@ def audit(
     actor_name: str | None = None,
 ) -> AuditLog:
     """Add an audit row to the current transaction. The caller commits."""
-    entry = AuditLog(
+    return AuditRepository(db).add(AuditLog(
         at=utcnow(),
         user_id=actor.id if actor else None,
         actor_name=actor_name or (actor.name if actor else "System"),
@@ -27,6 +29,12 @@ def audit(
         is_override=is_override,
         reason=reason,
         meta=meta or {},
-    )
-    db.add(entry)
-    return entry
+    ))
+
+
+class AuditService(Service):
+    """Manage → Audit log page."""
+
+    async def search(self, who: str | None, overrides_only: bool, result: str | None,
+                     limit: int, offset: int) -> list[AuditLog]:
+        return await AuditRepository(self.db).search(who, overrides_only, result, min(limit, 1000), offset)

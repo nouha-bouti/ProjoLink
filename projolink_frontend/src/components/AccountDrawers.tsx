@@ -24,7 +24,7 @@ import {
   RoomScope,
   UserAccount,
 } from '../types';
-import { ROLE_PRESETS } from '../data/mockData';
+import { ROLE_PRESETS } from '../config/rolePresets';
 import { SegmentedPills, StatusBadge } from './ui';
 
 const PERMISSION_ROWS: { key: keyof AccountPermissions; label: string }[] = [

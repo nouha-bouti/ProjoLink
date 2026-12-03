@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   LayoutGrid,
   Monitor,
@@ -15,41 +15,20 @@ import {
   Radio,
   Users,
 } from 'lucide-react';
-import {
-  AccountPermissions,
-  AlertItem,
-  AuditLogItem,
-  BaseRole,
-  CommandActionType,
-  CommandLogItem,
-  IncidentRecord,
-  Language,
-  MainTab,
-  ManageSubTab,
-  RoleDefinition,
-  Room,
-  RoomEvent,
-  RoomScope,
-  SystemSettings,
-  TimelineBlock,
-  UserAccount,
-} from './types';
-import { DEFAULT_SETTINGS, ROLE_PRESETS, TRANSLATIONS } from './data/mockData';
+import { AuditLogItem, BaseRole, Language, MainTab, ManageSubTab, UserAccount } from './types';
+import { ROLE_PRESETS } from './config/rolePresets';
+import { TRANSLATIONS } from './i18n/translations';
 import * as API from './api/projolink';
 import { ApiError, setUnauthorizedHandler } from './api/client';
-import {
-  ApiRoom,
-  toAlert,
-  toAudit,
-  toCommand,
-  toIncident,
-  toRole,
-  toRoom,
-  toRoomEvent,
-  toTimeline,
-  toUser,
-} from './api/adapters';
-import { useLiveSocket, LiveEvent } from './api/useLiveSocket';
+import { toUser } from './api/adapters';
+import { errorText, useNotice } from './hooks/useNotice';
+import { useProjoLinkData } from './hooks/useProjoLinkData';
+import { useAppShell } from './hooks/useAppShell';
+import { useUrlNavigation } from './hooks/useUrlNavigation';
+import { useAlertActions } from './hooks/actions/useAlertActions';
+import { useRoomActions } from './hooks/actions/useRoomActions';
+import { useSettingsActions } from './hooks/actions/useSettingsActions';
+import { useAccountActions } from './hooks/actions/useAccountActions';
 import { LoginView } from './components/LoginView';
 import { InvitationLoginView } from './components/InvitationLoginView';
 import { OverviewView } from './components/OverviewView';
@@ -72,7 +51,17 @@ import {
 } from './components/Overlays';
 import { LedStrip } from './components/LedStrip';
 
+/**
+ * App shell: navigation state, session, and the page layout.
+ *
+ *   data      useProjoLinkData   everything loaded from the backend + live updates
+ *   actions   hooks/actions/*    what each button does (alerts, rooms, settings, accounts)
+ *   shell     useAppShell        dark mode, idle timeout, Ctrl+K
+ *
+ * The components in components/ only receive data and callbacks (presentational components).
+ */
 export default function App() {
+  // ---- UI state ---------------------------------------------------------------------------------
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
   const [userEmail, setUserEmail] = useState('');
@@ -88,13 +77,12 @@ export default function App() {
   const [invitePreviewUserId, setInvitePreviewUserId] = useState<string | null>(null);
   const [show404, setShow404] = useState(false);
 
-  // System states
+  // Simulation & UX
   const [brokerOffline, setBrokerOffline] = useState(false);
   const [isLoadingSkeleton, setIsLoadingSkeleton] = useState(false);
   const [simulatedRole, setSimulatedRole] = useState<Exclude<BaseRole, 'Custom'> | null>(null);
   const [forceEmptyAccounts, setForceEmptyAccounts] = useState(false);
   const [inactivityOpen, setInactivityOpen] = useState(false);
-  const [commandNotice, setCommandNotice] = useState<string | null>(null);
   const [undoBanner, setUndoBanner] = useState<{ userId: string; name: string } | null>(null);
 
   // Overlays
@@ -102,27 +90,11 @@ export default function App() {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
 
-  // Domain state: loaded from the FastAPI backend (no more mock data)
-  const [me, setMe] = useState<UserAccount | null>(null);
-  const [apiRooms, setApiRooms] = useState<ApiRoom[]>([]);
-  const [roomEvents, setRoomEvents] = useState<Record<string, RoomEvent[]>>({});
-  const [roomTimelines, setRoomTimelines] = useState<Record<string, TimelineBlock[]>>({});
-  const [alerts, setAlerts] = useState<AlertItem[]>([]);
-  const [incidents, setIncidents] = useState<IncidentRecord[]>([]);
-  const [commandLog, setCommandLog] = useState<CommandLogItem[]>([]);
-  const [users, setUsers] = useState<UserAccount[]>([]);
-  const [roles, setRoles] = useState<RoleDefinition[]>([]);
-  const [auditLog, setAuditLog] = useState<AuditLogItem[]>([]);
-  const [settings, setSettings] = useState<SystemSettings>(DEFAULT_SETTINGS);
-
-  // Components keep receiving the same Room[] shape as before.
-  const rooms: Room[] = useMemo(
-    () =>
-      apiRooms.map((r) =>
-        toRoom(r, { events: roomEvents[r.id], timeline24h: roomTimelines[r.id] })
-      ),
-    [apiRooms, roomEvents, roomTimelines]
-  );
+  // ---- data (from the backend) ----------------------------------------------------------------
+  const { commandNotice, showNotice } = useNotice();
+  const data = useProjoLinkData({ isAuthenticated, selectedRoomId, setBrokerOffline, setIsLoadingSkeleton });
+  const { me, setMe, rooms, alerts, incidents, commandLog, users, setUsers, roles, auditLog, setAuditLog, settings } =
+    data;
 
   const baseCurrentUser = (me ?? users.find((u) => u.isCurrentUser)) as UserAccount;
 
@@ -134,132 +106,7 @@ export default function App() {
       }
     : baseCurrentUser;
 
-  // ---------------------------------------------------------------------------
-  // Backend loading
-  // ---------------------------------------------------------------------------
-  const showNotice = (msg: string) => {
-    setCommandNotice(msg);
-    window.setTimeout(() => setCommandNotice(null), 4500);
-  };
-  const errorText = (e: unknown) =>
-    e instanceof ApiError
-      ? e.status >= 500
-        ? 'The ProjoLink server had a problem. Check the backend terminal.'
-        : e.message
-      : 'Cannot reach the ProjoLink server. Is the backend running?';
-
-  const permsRef = useRef<AccountPermissions | null>(null);
-  permsRef.current = me?.permissions ?? null;
-
-  const loadRooms = useCallback(async (): Promise<ApiRoom[]> => {
-    try {
-      const list = await API.listRooms();
-      setApiRooms(list);
-      return list;
-    } catch {
-      return []; // keep last known state on screen
-    }
-  }, []);
-
-  const loadEvents = useCallback(async (roomIds: string[]) => {
-    // Small batches so 40 rooms don't hit the backend all at once.
-    for (let i = 0; i < roomIds.length; i += 6) {
-      const batch = roomIds.slice(i, i + 6);
-      const results = await Promise.all(
-        batch.map((id) => API.roomEvents(id, 10).then((ev) => [id, ev] as const).catch(() => null))
-      );
-      setRoomEvents((prev) => {
-        const next = { ...prev };
-        results.forEach((r) => {
-          if (r) next[r[0]] = r[1].map(toRoomEvent);
-        });
-        return next;
-      });
-    }
-  }, []);
-
-  const loadTimeline = useCallback(async (roomId: string) => {
-    try {
-      const blocks = await API.roomTimeline(roomId);
-      setRoomTimelines((prev) => ({ ...prev, [roomId]: toTimeline(blocks) }));
-    } catch {
-      /* ignore */
-    }
-  }, []);
-
-  const loadAlerts = useCallback(async () => {
-    try {
-      setAlerts((await API.listAlerts()).map(toAlert));
-    } catch {
-      /* ignore */
-    }
-  }, []);
-  const loadIncidents = useCallback(async () => {
-    try {
-      setIncidents((await API.listIncidents()).map(toIncident));
-    } catch {
-      /* ignore */
-    }
-  }, []);
-  const loadCommands = useCallback(async () => {
-    try {
-      setCommandLog((await API.listCommands()).map(toCommand));
-    } catch {
-      /* ignore */
-    }
-  }, []);
-  const loadAudit = useCallback(async () => {
-    if (!permsRef.current?.manageAccounts) return;
-    try {
-      setAuditLog((await API.listAudit()).map(toAudit));
-    } catch {
-      /* ignore */
-    }
-  }, []);
-  const loadUsers = useCallback(async () => {
-    if (!permsRef.current?.manageAccounts) return;
-    try {
-      setUsers((await API.listUsers()).map(toUser));
-    } catch {
-      /* ignore */
-    }
-  }, []);
-  const loadRoles = useCallback(async () => {
-    try {
-      setRoles((await API.listRoles()).map(toRole));
-    } catch {
-      /* ignore */
-    }
-  }, []);
-  const loadSettings = useCallback(async () => {
-    try {
-      setSettings(await API.getSettings());
-    } catch {
-      /* ignore */
-    }
-  }, []);
-
-  const loadAll = useCallback(
-    async (user: UserAccount) => {
-      permsRef.current = user.permissions;
-      setUsers([user]); // replaced by the full list for account managers
-      setIsLoadingSkeleton(true);
-      const [roomList] = await Promise.all([
-        loadRooms(),
-        loadAlerts(),
-        loadIncidents(),
-        loadCommands(),
-        loadRoles(),
-        loadSettings(),
-        loadUsers(),
-        loadAudit(),
-      ]);
-      setIsLoadingSkeleton(false);
-      loadEvents(roomList.map((r) => r.id));
-    },
-    [loadRooms, loadAlerts, loadIncidents, loadCommands, loadRoles, loadSettings, loadUsers, loadAudit, loadEvents]
-  );
-
+  // ---- session ------------------------------------------------------------------------------------
   const startSession = (apiUser: Parameters<typeof toUser>[0]) => {
     const user = toUser(apiUser);
     setMe(user);
@@ -268,7 +115,7 @@ export default function App() {
     if (apiUser.theme === 'dark') setIsDark(true);
     else if (apiUser.theme === 'light') setIsDark(false);
     setIsAuthenticated(true);
-    loadAll(user);
+    data.loadAll(user);
   };
 
   const endSession = () => {
@@ -283,6 +130,7 @@ export default function App() {
     // The request leaves with the session cookie first; the screen goes back to login right away,
     // even if the backend is slow or stopped.
     API.logout().catch(() => undefined);
+    window.history.replaceState(null, '', '/'); // the next person who signs in starts on Overview
     endSession();
   };
 
@@ -296,156 +144,22 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Debounced reloads: a burst of live events triggers one fetch.
-  const timers = useRef<Record<string, number>>({});
-  const debounced = (key: string, fn: () => void, ms = 400) => {
-    window.clearTimeout(timers.current[key]);
-    timers.current[key] = window.setTimeout(fn, ms);
-  };
-
-  const onLiveEvent = (event: LiveEvent) => {
-    switch (event.type) {
-      case 'room.updated': {
-        const room = event.data as unknown as ApiRoom;
-        setApiRooms((prev) =>
-          prev.some((r) => r.id === room.id)
-            ? prev.map((r) => (r.id === room.id ? room : r))
-            : [...prev, room]
-        );
-        debounced(`events-${room.id}`, () => loadEvents([room.id]));
-        if (room.id === selectedRoomId) debounced(`timeline-${room.id}`, () => loadTimeline(room.id));
-        break;
-      }
-      case 'room.deleted': {
-        const id = (event.data as { id: string }).id;
-        setApiRooms((prev) => prev.filter((r) => r.id !== id));
-        break;
-      }
-      case 'alert.created':
-      case 'alert.updated':
-        debounced('alerts', () => {
-          loadAlerts();
-          loadIncidents();
-          loadAudit();
-        });
-        break;
-      case 'command.created':
-      case 'command.updated':
-        debounced('commands', () => {
-          loadCommands();
-          loadAudit();
-        });
-        break;
-      case 'broker.status':
-        setBrokerOffline(!(event.data as { online: boolean }).online);
-        break;
-    }
-  };
-
-  useLiveSocket(isAuthenticated, onLiveEvent, (connected) => {
-    if (!connected) setBrokerOffline(true);
-    else if (me) {
-      // Reconnected: reload what may have changed while offline.
-      loadRooms();
-      loadAlerts();
-      loadCommands();
-    }
+  useAppShell({
+    isDark,
+    isAuthenticated,
+    paletteAllowed: isAuthenticated && !teacherQrRoomId && !invitePreviewUserId,
+    undoBanner,
+    clearUndoBanner: () => setUndoBanner(null),
+    onIdle: () => setInactivityOpen(true),
+    togglePalette: () => setPaletteOpen((prev) => !prev),
   });
 
-  // Refresh "last heartbeat N s ago" and alert durations regularly.
-  useEffect(() => {
-    if (!isAuthenticated) return;
-    const roomsTimer = window.setInterval(loadRooms, 15_000);
-    const alertsTimer = window.setInterval(loadAlerts, 60_000);
-    return () => {
-      window.clearInterval(roomsTimer);
-      window.clearInterval(alertsTimer);
-    };
-  }, [isAuthenticated, loadRooms, loadAlerts]);
-
-  // Room detail needs its 24 h timeline and latest events.
-  useEffect(() => {
-    if (!selectedRoomId) return;
-    loadTimeline(selectedRoomId);
-    loadEvents([selectedRoomId]);
-  }, [selectedRoomId, loadTimeline, loadEvents]);
-
-  // Sync dark class on <html>
-  useEffect(() => {
-    const root = document.documentElement;
-    if (isDark) {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
-  }, [isDark]);
-
-  // Make the document itself non-scrollable once authenticated (the app shell manages scrolling)
-  useEffect(() => {
-    const html = document.documentElement;
-    const body = document.body;
-    if (isAuthenticated) {
-      html.style.overflow = 'hidden';
-      body.style.overflow = 'hidden';
-      html.style.height = '100%';
-      body.style.height = '100%';
-      body.style.margin = '0';
-    } else {
-      html.style.overflow = '';
-      body.style.overflow = '';
-      html.style.height = '';
-      body.style.height = '';
-    }
-    return () => {
-      html.style.overflow = '';
-      body.style.overflow = '';
-      html.style.height = '';
-      body.style.height = '';
-    };
-  }, [isAuthenticated]);
-
-  // 30-minute session inactivity timer
-  useEffect(() => {
-    if (!isAuthenticated) return;
-    let idleTimer: number;
-    const resetTimer = () => {
-      window.clearTimeout(idleTimer);
-      idleTimer = window.setTimeout(() => {
-        setInactivityOpen(true);
-      }, 30 * 60 * 1000);
-    };
-    resetTimer();
-    window.addEventListener('mousemove', resetTimer);
-    window.addEventListener('keydown', resetTimer);
-    window.addEventListener('click', resetTimer);
-    return () => {
-      window.clearTimeout(idleTimer);
-      window.removeEventListener('mousemove', resetTimer);
-      window.removeEventListener('keydown', resetTimer);
-      window.removeEventListener('click', resetTimer);
-    };
-  }, [isAuthenticated]);
-
-  // Auto-dismiss 10-second Undo banner
-  useEffect(() => {
-    if (!undoBanner) return;
-    const t = window.setTimeout(() => setUndoBanner(null), 10000);
-    return () => window.clearTimeout(t);
-  }, [undoBanner]);
-
-  // Global Ctrl+K / Cmd+K listener
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        if (isAuthenticated && !teacherQrRoomId && !invitePreviewUserId) {
-          setPaletteOpen((prev) => !prev);
-        }
-      }
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [isAuthenticated, teacherQrRoomId, invitePreviewUserId]);
+  // Each page has its own address (reload, Back / Forward, shareable links).
+  useUrlNavigation(
+    isAuthenticated,
+    { activeTab, manageSubTab, selectedRoomId, commandsSubView, show404 },
+    { setActiveTab, setManageSubTab, setSelectedRoomId, setCommandsSubView, setShow404 }
+  );
 
   const t = TRANSLATIONS[language];
   const activeAlertsCount = alerts.filter((a) => a.status === 'active').length;
@@ -471,6 +185,7 @@ export default function App() {
     ]);
   };
 
+  // ---- navigation ---------------------------------------------------------------------------------
   const openRoomDetail = (roomId: string) => {
     setShow404(false);
     setCommandsSubView(false);
@@ -485,245 +200,35 @@ export default function App() {
     setActiveTab(tab);
   };
 
-  // ---------------------------------------------------------------------------
-  // Actions: every button now calls the backend, then refreshes from it.
-  // ---------------------------------------------------------------------------
-  const handleTakeAlert = async (alertId: string) => {
-    try {
-      const updated = toAlert(await API.acknowledgeAlert(alertId));
-      setAlerts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
-      loadAudit();
-    } catch (e) {
-      showNotice(errorText(e));
-      loadAlerts(); // the alert changed elsewhere: show its real state
-    }
-  };
-
-  const handleResolveRoomFault = async (roomId: string) => {
-    try {
-      const room = await API.resolveRoom(roomId);
-      setApiRooms((prev) => prev.map((r) => (r.id === room.id ? room : r)));
-      loadAlerts();
-      loadIncidents();
-      loadEvents([roomId]);
-      loadTimeline(roomId);
-      loadAudit();
-    } catch (e) {
-      showNotice(errorText(e));
-      loadRooms();
-      loadAlerts();
-    }
-  };
-
-  const handleResolveAlert = (alertId: string) => {
-    const target = alerts.find((a) => a.id === alertId);
-    if (target) {
-      handleResolveRoomFault(target.roomId);
-    }
-  };
-
-  const handleSaveAlertNotes = async (alertId: string, notes: string) => {
-    try {
-      const updated = toAlert(await API.saveAlertNotes(alertId, notes));
-      setAlerts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
-    } catch (e) {
-      showNotice(errorText(e));
-      loadAlerts();
-    }
-  };
-
-  const handleRunCommand = async (
-    targetRoomIds: string[],
-    action: CommandActionType,
-    overrideReason?: string
-  ) => {
-    // "Simulate role" in the profile menu is a client-side preview: block locally like before.
-    if (simulatedRole) {
-      if (!currentUser.permissions.sendCommands) {
-        showNotice(`Blocked: ${currentUser.role} accounts cannot publish commands to classroom gateways.`);
-        return;
-      }
-      if (overrideReason && !currentUser.permissions.overrideBlockedCommands) {
-        showNotice(`Blocked: ${currentUser.role} role cannot override live classroom session locks.`);
-        return;
-      }
-    }
-    // The backend checks permissions, room scope and the live-session lock, and audits everything.
-    try {
-      const cmd = toCommand(await API.sendCommand(targetRoomIds, action, overrideReason));
-      setCommandLog((prev) => [cmd, ...prev.filter((c) => c.id !== cmd.id)]);
-    } catch (e) {
-      showNotice(e instanceof ApiError && e.status < 500 ? `Blocked: ${e.message}` : errorText(e));
-    } finally {
-      loadAudit();
-      loadCommands();
-    }
-  };
-
-  const handleRunDiagnostics = async (roomId: string) => {
-    try {
-      await API.runDiagnostics(roomId);
-      loadEvents([roomId]);
-    } catch (e) {
-      showNotice(errorText(e));
-    }
-  };
-
-  const handleTeacherReport = async (roomId: string) => {
-    try {
-      const link = await API.teacherLink(roomId);
-      await API.teacherReport(link.token);
-      loadAlerts();
-    } catch (e) {
-      showNotice(errorText(e));
-    }
-  };
-
-  const handleAddRoom = async (newRoom: Room) => {
-    try {
-      await API.createRoom({
-        id: newRoom.id,
-        buildingId: newRoom.building,
-        floor: newRoom.floor,
-        projectorModel: newRoom.projectorModel,
-        connectionMode: newRoom.connectionMode,
-        pjlinkSupported: newRoom.pjlinkSupported,
-        wifiSsid: newRoom.wifiSsid,
-        mapPos: newRoom.mapPos,
-      });
-      await loadRooms();
-      loadAudit();
-      showNotice(`Room ${newRoom.id} registered. Pair its gateway with the Install wizard to start monitoring.`);
-    } catch (e) {
-      showNotice(errorText(e));
-    }
-  };
-
-  const handleSaveSettings = async (next: SystemSettings) => {
-    try {
-      setSettings(await API.saveSettings(next));
-      loadAudit();
-    } catch (e) {
-      showNotice(errorText(e));
-    }
-  };
-
-  const handleUpdateRecipients = async (list: string[]) => {
-    try {
-      setSettings(await API.saveSettings({ emailRecipients: list }));
-    } catch (e) {
-      showNotice(errorText(e));
-    }
-  };
+  // ---- actions: every button calls the backend, then refreshes from it --------------------------
+  const { handleTakeAlert, handleResolveRoomFault, handleResolveAlert, handleSaveAlertNotes } =
+    useAlertActions(data, showNotice);
+  const { handleRunCommand, handleRunDiagnostics, handleTeacherReport, handleAddRoom } = useRoomActions(
+    data,
+    showNotice,
+    currentUser,
+    !!simulatedRole
+  );
+  const { handleSaveSettings, handleUpdateRecipients } = useSettingsActions(data, showNotice);
+  const {
+    handleCreateUser,
+    handleUndoCreateUser,
+    handleUpdateUser,
+    handleResetPassword,
+    handleForceSignOut,
+    handleToggleDisable,
+    handleDeleteUser,
+    handleResendInvite,
+    handleCancelInvite,
+    handleResendAllExpired,
+    handleAddCustomRole,
+    handleRequestAccess,
+  } = useAccountActions(data, showNotice, setUndoBanner);
 
   const triggerSkeletonPreview = () => {
     navigateTopTab('overview');
     setIsLoadingSkeleton(true);
     setTimeout(() => setIsLoadingSkeleton(false), 1600);
-  };
-
-  // Account Lifecycle Handlers (audited by the backend)
-  const roleIdFor = (role: BaseRole, current?: UserAccount) => {
-    if (current?.roleId && current.role === role) return Number(current.roleId);
-    const match =
-      role === 'Custom'
-        ? roles.find((r) => !r.builtIn) ?? roles.find((r) => r.baseRole === 'Technician')
-        : roles.find((r) => r.builtIn && r.baseRole === role);
-    return Number(match?.id ?? 0);
-  };
-
-  const accountAction = async (call: () => Promise<unknown>) => {
-    try {
-      await call();
-    } catch (e) {
-      showNotice(errorText(e));
-    } finally {
-      loadUsers();
-      loadAudit();
-    }
-  };
-
-  const handleCreateUser = (payload: {
-    firstName: string;
-    lastName: string;
-    email: string;
-    phone: string;
-    role: BaseRole;
-    permissions: AccountPermissions;
-    roomScope: RoomScope;
-    accessMode: 'invite' | 'temp_password';
-    tempPassword?: string;
-  }) =>
-    accountAction(async () => {
-      const res = await API.createUser({
-        firstName: payload.firstName,
-        lastName: payload.lastName,
-        email: payload.email,
-        phone: payload.phone || undefined,
-        roleId: roleIdFor(payload.role),
-        permissions: payload.permissions,
-        roomScope: payload.roomScope,
-        accessMode: payload.accessMode,
-        tempPassword: payload.tempPassword,
-      });
-      if (res.devInviteUrl) console.info('[dev] Invitation link:', res.devInviteUrl);
-      setUndoBanner({ userId: res.user.code, name: res.user.name });
-    });
-
-  const handleUndoCreateUser = (userId: string) => {
-    setUndoBanner(null);
-    return accountAction(() => API.deleteUser(userId, true));
-  };
-
-  const handleUpdateUser = (updated: UserAccount, summaryChange: string) =>
-    accountAction(() =>
-      API.updateUser(updated.id, {
-        firstName: updated.firstName,
-        lastName: updated.lastName,
-        email: updated.email,
-        phone: updated.phone ?? null,
-        roleId: roleIdFor(updated.role, users.find((u) => u.id === updated.id)),
-        customRoleLabel: updated.customRoleLabel ?? null,
-        permissions: updated.permissions,
-        roomScope: updated.roomScope,
-        changeSummary: summaryChange,
-      })
-    );
-
-  const handleResetPassword = (target: UserAccount) =>
-    accountAction(() => API.sendPasswordReset(target.id));
-
-  const handleForceSignOut = (target: UserAccount) =>
-    accountAction(() => API.forceSignOut(target.id));
-
-  const handleToggleDisable = (target: UserAccount) => {
-    if (target.isCurrentUser) return;
-    return accountAction(() =>
-      target.status === 'disabled' ? API.enableUser(target.id) : API.disableUser(target.id)
-    );
-  };
-
-  const handleDeleteUser = (target: UserAccount) => {
-    if (target.isCurrentUser) return;
-    return accountAction(() => API.deleteUser(target.id));
-  };
-
-  const handleResendInvite = (target: UserAccount) =>
-    accountAction(() => API.resendInvite(target.id));
-
-  const handleCancelInvite = (target: UserAccount) =>
-    accountAction(() => API.cancelInvite(target.id));
-
-  const handleResendAllExpired = () => accountAction(() => API.resendExpiredInvites());
-
-  const handleAddCustomRole = async (roleDef: RoleDefinition) => {
-    try {
-      await API.createRole(roleDef.name, roleDef.summary, roleDef.permissions);
-      loadRoles();
-      loadAudit();
-    } catch (e) {
-      showNotice(errorText(e));
-    }
   };
 
   // Invitation screen preview (profile menu): stays a local preview. Real invitations
@@ -742,12 +247,6 @@ export default function App() {
       )
     );
     setInvitePreviewUserId(null);
-  };
-
-  const handleRequestAccess = () => {
-    API.requestAccess()
-      .then(() => showNotice('Request sent to your administrators.'))
-      .catch((e) => showNotice(errorText(e)));
   };
 
   // Wait for the session check so a signed-in user doesn't see the login screen flash.

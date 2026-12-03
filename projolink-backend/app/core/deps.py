@@ -1,13 +1,13 @@
 from datetime import timedelta
 
 from fastapi import Depends, HTTPException, Request, status
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.security import hash_token, utcnow
 from app.db.session import get_db
 from app.models import User, UserSession
+from app.repositories import SessionRepository
 
 # Paths a user with must_change_password may still call.
 _PASSWORD_CHANGE_ALLOWED = ("/api/auth/",)
@@ -18,8 +18,7 @@ async def load_session(db: AsyncSession, raw_token: str | None) -> UserSession |
     if not raw_token:
         return None
     now = utcnow()
-    result = await db.execute(select(UserSession).where(UserSession.token_hash == hash_token(raw_token)))
-    sess = result.scalar_one_or_none()
+    sess = await SessionRepository(db).by_hash(hash_token(raw_token))
     if sess is None or sess.revoked_at is not None or sess.expires_at <= now:
         return None
     if sess.last_seen_at < now - timedelta(minutes=settings.SESSION_IDLE_MINUTES):

@@ -12,6 +12,8 @@ ProjoLink/
 ```
 
 With no real Raspberry Pi gateways yet, a **simulator** plays the 40 classroom boxes.
+
+How the code is organised (layers and design patterns): see **[ARCHITECTURE.md](ARCHITECTURE.md)**.
 The real box runs `projolink-gateway/` (see [its README](projolink-gateway/README.md)); on a
 laptop it also runs with `python -m gateway --mock --room S12` next to the simulator.
 
@@ -209,7 +211,16 @@ gateways would: a room you fixed stays fixed after a restart.
 
 ---
 
-## 9. Working together with Git
+## 9. Tests
+
+```bash
+cd projolink-backend && pip install -r requirements-dev.txt && pytest     # business logic
+cd projolink-gateway && pip install -r requirements-dev.txt && pytest     # gateway drivers & managers
+```
+
+---
+
+## 10. Working together with Git
 
 Before you start working:
 ```bash

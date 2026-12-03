@@ -1,53 +1,35 @@
 """
-The heart of ProjoLink: turns gateway MQTT messages into LED state, events,
-incidents and alerts. Used by the MQTT bridge, the watchdog and the API.
+The heart of ProjoLink: turns gateway MQTT messages into LED state, events, incidents and
+alerts. Used by the MQTT bridge, the watchdog and the API.
+
+    MQTT message ─► handler (Strategy, app/mqtt/handlers.py) ─► LED changes
+                 ─► apply_changes() ─► FaultFactory (incident + alert) ─► commit
+                 ─► notifications (Observer: live consoles + e-mail)
 """
 
 import logging
 import time
 from datetime import datetime
 
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import utcnow
-from app.models import Alert, Gateway, Incident, IncidentTimeline, Room, RoomEvent, RoomState, RoomStateChange
-from app.realtime.hub import hub
-from app.services.diagnosis import ALERT_TEMPLATES, FAULT_TYPE_BY_COMPONENT, diagnose
-from app.services.email import send_email_background
-from app.services.serializers import alert_out, room_out
-from app.services.settings_service import get_system_settings
+from app.domain.diagnosis import diagnose
+from app.domain.faults import FAULT_EVENT_TITLES, FAULT_TYPE_BY_COMPONENT, RECOVERY_EVENT_TITLES, FaultFactory
+from app.domain.leds import FAULT_COMPONENTS, FAULT_VALUES, LED_FIELDS
+from app.models import Alert, IncidentTimeline, Room, RoomEvent, RoomStateChange
+from app.mqtt.handlers import handler_for
+from app.repositories import AlertRepository, IncidentRepository, RoomEventRepository, RoomRepository
+from app.services.notifications import notify_alerts, publish_room
 
 log = logging.getLogger("projolink.engine")
 
-LED_FIELDS = {
-    "gateway": "gateway_led",
-    "internet": "internet_led",
-    "projector": "projector_led",
-    "session": "session_led",
-    "wifi": "wifi_status",
-}
-FAULT_VALUES = {"fault", "interference"}
-FAULT_EVENT_TITLES = {
-    "gateway": "Gateway heartbeat lost",
-    "internet": "Campus Internet check failed",
-    "projector": "Projector not answering (PJLink check failed)",
-    "wifi": "Wi-Fi channel interference detected",
-}
-RECOVERY_EVENT_TITLES = {
-    "gateway": "Gateway heartbeat restored",
-    "internet": "Campus Internet check passed",
-    "projector": "Projector answered PJLink again",
-    "wifi": "Wi-Fi channel stable again",
-}
+__all__ = ["FAULT_VALUES", "LED_FIELDS", "apply_changes", "get_room_with_state", "handle_room_message",
+           "mark_gateway_offline", "notify_alerts", "publish_room", "remember_gateway"]
 
 
 async def get_room_with_state(db: AsyncSession, room_id: str) -> Room | None:
-    room = (await db.execute(select(Room).where(Room.id == room_id))).unique().scalar_one_or_none()
-    if room is not None and room.state is None:
-        room.state = RoomState(room_id=room.id, last_payload={})
-        await db.flush()
-    return room
+    return await RoomRepository(db).with_state(room_id)
 
 
 async def apply_changes(
@@ -68,6 +50,7 @@ async def apply_changes(
     """
     st = room.state
     now = at or utcnow()
+    events = RoomEventRepository(db)
     new_alerts: list[Alert] = []
 
     for component, new_value in changes.items():
@@ -81,8 +64,8 @@ async def apply_changes(
 
         if component == "session":
             title = "Teacher session started" if new_value == "active" else "Teacher session ended"
-            db.add(RoomEvent(room_id=room.id, at=now, kind="session", title=title,
-                             image_ready_sec=image_ready_sec if new_value == "active" else None))
+            events.add(RoomEvent(room_id=room.id, at=now, kind="session", title=title,
+                                 image_ready_sec=image_ready_sec if new_value == "active" else None))
             continue
 
         if new_value in FAULT_VALUES:
@@ -91,7 +74,7 @@ async def apply_changes(
             await _close_fault(db, room, component, now, source, actor_name)
 
     # Fault-since = start of the oldest component still in fault.
-    any_fault = any(getattr(st, LED_FIELDS[c]) in FAULT_VALUES for c in ("gateway", "internet", "projector"))
+    any_fault = any(getattr(st, LED_FIELDS[c]) in FAULT_VALUES for c in FAULT_COMPONENTS)
     if not any_fault:
         st.fault_since = None
     elif st.fault_since is None:
@@ -104,101 +87,53 @@ async def apply_changes(
 
 async def _open_fault(db: AsyncSession, room: Room, component: str, now: datetime, started_at: datetime) -> Alert:
     fault_type = FAULT_TYPE_BY_COMPONENT[component]
-    tpl = ALERT_TEMPLATES[component]
-    db.add(RoomEvent(room_id=room.id, at=now, kind="fault", title=FAULT_EVENT_TITLES[component]))
+    incidents, alerts = IncidentRepository(db), AlertRepository(db)
+    RoomEventRepository(db).add(RoomEvent(room_id=room.id, at=now, kind="fault", title=FAULT_EVENT_TITLES[component]))
 
-    incident = (
-        await db.execute(
-            select(Incident).where(
-                Incident.room_id == room.id, Incident.fault_type == fault_type, Incident.resolved_at.is_(None)
-            )
-        )
-    ).unique().scalar_one_or_none()
+    incident = await incidents.open_one_for(room.id, fault_type)
     if incident is None:
         # The gateway reports when IT first saw the fault ("since"). If someone marked the room fixed
         # and the same fault came back, the new incident starts when the previous one was closed,
         # not at the old "since" (otherwise every re-opened incident got the same start time and a
         # huge "detected after").
-        last_resolved = (
-            await db.execute(
-                select(func.max(Incident.resolved_at)).where(
-                    Incident.room_id == room.id, Incident.fault_type == fault_type
-                )
-            )
-        ).scalar_one_or_none()
+        last_resolved = await incidents.last_resolved_at(room.id, fault_type)
         if last_resolved is not None and started_at < last_resolved:
             started_at = last_resolved
         started_at = min(started_at, now)
-        incident = Incident(room_id=room.id, fault_type=fault_type, started_at=started_at,
-                            detected_at=now, resolution="open", timeline=[])
-        detect_sec = int((now - started_at).total_seconds())
-        incident.timeline.append(IncidentTimeline(at=started_at, label=f"{tpl['title']} reported by gateway", kind="info"))
-        incident.timeline.append(IncidentTimeline(at=now, label=f"Fault confirmed after {detect_sec} s · {component} LED turned red", kind="fault"))
-        db.add(incident)
+        incident = incidents.add(FaultFactory.incident(room.id, component, started_at, now))
         await db.flush()
 
-    alert = Alert(
-        room_id=room.id,
-        incident_id=incident.id,
-        source="system",
-        title=tpl["title"],
-        detail=tpl["detail"].format(room=room.id),
-        severity=tpl["severity"],
-        status="active",
-        opened_at=now,
-        notes="",
-        leds_snapshot=room.state.leds(),
-        suggested_fix=tpl["fix"].format(room=room.id),
-    )
-    db.add(alert)
+    alert = alerts.add(FaultFactory.system_alert(room, component, incident.id, now))
     await db.flush()
     return alert
 
 
 async def _close_fault(db: AsyncSession, room: Room, component: str, now: datetime, source: str, actor_name: str | None) -> None:
     fault_type = FAULT_TYPE_BY_COMPONENT[component]
-    db.add(RoomEvent(room_id=room.id, at=now, kind="recovery", title=RECOVERY_EVENT_TITLES[component]))
-    incidents = (
-        await db.execute(
-            select(Incident).where(
-                Incident.room_id == room.id, Incident.fault_type == fault_type, Incident.resolved_at.is_(None)
-            )
-        )
-    ).unique().scalars().all()
-    for inc in incidents:
+    RoomEventRepository(db).add(RoomEvent(room_id=room.id, at=now, kind="recovery", title=RECOVERY_EVENT_TITLES[component]))
+    alerts = AlertRepository(db)
+    for inc in await IncidentRepository(db).open_for(room.id, fault_type):
         inc.resolved_at = now
         inc.resolution = "manual" if source == "manual" else "auto"
         label = f"Marked resolved by {actor_name}" if source == "manual" else "Recovered automatically · check passed"
         inc.timeline.append(IncidentTimeline(incident_id=inc.id, at=now, label=label, kind="ok"))
-        alerts = (await db.execute(select(Alert).where(Alert.incident_id == inc.id, Alert.status != "resolved"))).unique().scalars().all()
-        for alert in alerts:
+        for alert in await alerts.unresolved_for_incident(inc.id):
             alert.status = "resolved"
             alert.resolved_at = now
 
 
-async def publish_room(room: Room, new_alerts: list[Alert] | None = None) -> None:
-    """Broadcast after commit."""
-    await hub.broadcast("room.updated", room_out(room))
-    for alert in new_alerts or []:
-        await hub.broadcast("alert.created", alert_out(alert))
-
-
-async def notify_alerts(db: AsyncSession, room: Room, alerts: list[Alert]) -> None:
-    if not alerts:
-        return
-    cfg = await get_system_settings(db)
-    if not cfg.email_enabled or not cfg.email_recipients:
-        return
-    for a in alerts:
-        send_email_background(
-            cfg.email_recipients,
-            f"[ProjoLink] {a.severity.upper()} · {room.id} · {a.title}",
-            f"{a.detail}\n\nSuggested fix: {a.suggested_fix}\n\nRoom: {room.name} ({room.building.name if room.building else room.building_id})",
-        )
+async def mark_gateway_offline(db: AsyncSession, room: Room, *, source: str,
+                               fault_started_at: datetime | None = None) -> None:
+    """Gateway LED -> fault (MQTT 'offline' will, or the heartbeat watchdog), then notify."""
+    alerts = await apply_changes(db, room, {"gateway": "fault"}, source=source, fault_started_at=fault_started_at)
+    await db.commit()
+    remember_gateway(room.id, ok=False)
+    await notify_alerts(db, room, alerts)
+    await publish_room(room, alerts)
 
 
 # ---------------------------------------------------------------------------
-# MQTT message handlers
+# MQTT room messages
 # ---------------------------------------------------------------------------
 
 def _parse_ts(value) -> datetime | None:
@@ -241,44 +176,9 @@ async def handle_room_message(db: AsyncSession, room_id: str, kind: str, payload
     if st.gateway_led == "fault":
         changes["gateway"] = "ok"
 
-    if kind == "heartbeat":
-        st.wifi_signal_dbm = payload.get("rssi", st.wifi_signal_dbm)
-        st.wifi_channel = payload.get("ch", st.wifi_channel)
-        st.latency_ms = payload.get("latency_ms", st.latency_ms)
-        if room.gateway is not None:
-            gw: Gateway = room.gateway
-            gw.last_seen_at = now
-            if payload.get("ver") and payload["ver"] != gw.firmware_version:
-                gw.firmware_version = payload["ver"]
-                gw.firmware_updated_at = now
-            gw.ip = payload.get("ip", gw.ip)
-
-    elif kind == "status":
-        for key, comp in (("inet", "internet"), ("proj", "projector")):
-            if payload.get(key) in ("ok", "fault"):
-                changes[comp] = payload[key]
-        if payload.get("sess") in ("active", "idle"):
-            changes["session"] = payload["sess"]
-        if payload.get("wifi") in ("ok", "interference"):
-            changes["wifi"] = payload["wifi"]
-
-    elif kind == "net":
-        ok = payload.get("dns", "ok") == "ok" and payload.get("loss", 0) < 100
-        st.internet_ok = ok
-        st.internet_latency_ms = payload.get("latency_ms")
-        st.internet_error = None if ok else ("DNS timeout" if payload.get("dns") == "timeout" else f"Packet loss {payload.get('loss')}%")
-        changes["internet"] = "ok" if ok else "fault"
-
-    elif kind == "projector":
-        ok = payload.get("pjlink") == "ok"
-        if ok:
-            st.projector_detail = f"PJLink OK · power {payload.get('power', '?')} · input {payload.get('input', '?')}"
-        else:
-            st.projector_detail = "No reply on PJLink (port 4352)"
-        changes["projector"] = "ok" if ok else "fault"
-
-    elif kind == "session":
-        changes["session"] = "active" if payload.get("active") else "idle"
+    handler = handler_for(kind)
+    if handler is not None:
+        changes.update(handler.apply(room, payload, now))
 
     st.last_payload = {**(st.last_payload or {}), kind: payload}
     # Gateways report "img_s": seconds from the teacher connecting to the first usable image.
@@ -291,21 +191,3 @@ async def handle_room_message(db: AsyncSession, room_id: str, kind: str, payload
     await notify_alerts(db, room, alerts)
     if changes or alerts:
         await publish_room(room, alerts)
-
-
-async def handle_announce(db: AsyncSession, payload: dict) -> None:
-    """Unclaimed gateway announcing itself (install wizard, step 1)."""
-    mac = str(payload.get("mac", "")).lower()
-    if not mac:
-        return
-    gw = (await db.execute(select(Gateway).where(Gateway.mac == mac))).scalar_one_or_none()
-    now = utcnow()
-    if gw is None:
-        gw = Gateway(mac=mac, status="discovered", first_seen_at=now)
-        db.add(gw)
-    gw.last_seen_at = now
-    gw.firmware_version = payload.get("ver", gw.firmware_version)
-    gw.ip = payload.get("ip", gw.ip)
-    await db.commit()
-    if gw.status == "discovered":
-        await hub.broadcast("gateway.discovered", {"mac": gw.mac, "ip": gw.ip, "firmwareVersion": gw.firmware_version})

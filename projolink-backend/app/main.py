@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import auth, monitoring, rooms, system, users, ws
 from app.core.config import settings
+from app.core.errors import register_error_handlers
 from app.db.session import engine
 from app.mqtt.bridge import bridge
 from app.workers.jobs import start_jobs
@@ -28,6 +29,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title=settings.APP_NAME, version="1.0.0", lifespan=lifespan,
               docs_url="/api/docs", openapi_url="/api/openapi.json")
+
+register_error_handlers(app)
 
 app.add_middleware(
     CORSMiddleware,
