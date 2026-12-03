@@ -24,6 +24,7 @@ import { toUser } from './api/adapters';
 import { errorText, useNotice } from './hooks/useNotice';
 import { useProjoLinkData } from './hooks/useProjoLinkData';
 import { useAppShell } from './hooks/useAppShell';
+import { useUrlNavigation } from './hooks/useUrlNavigation';
 import { useAlertActions } from './hooks/actions/useAlertActions';
 import { useRoomActions } from './hooks/actions/useRoomActions';
 import { useSettingsActions } from './hooks/actions/useSettingsActions';
@@ -129,6 +130,7 @@ export default function App() {
     // The request leaves with the session cookie first; the screen goes back to login right away,
     // even if the backend is slow or stopped.
     API.logout().catch(() => undefined);
+    window.history.replaceState(null, '', '/'); // the next person who signs in starts on Overview
     endSession();
   };
 
@@ -151,6 +153,13 @@ export default function App() {
     onIdle: () => setInactivityOpen(true),
     togglePalette: () => setPaletteOpen((prev) => !prev),
   });
+
+  // Each page has its own address (reload, Back / Forward, shareable links).
+  useUrlNavigation(
+    isAuthenticated,
+    { activeTab, manageSubTab, selectedRoomId, commandsSubView, show404 },
+    { setActiveTab, setManageSubTab, setSelectedRoomId, setCommandsSubView, setShow404 }
+  );
 
   const t = TRANSLATIONS[language];
   const activeAlertsCount = alerts.filter((a) => a.status === 'active').length;
